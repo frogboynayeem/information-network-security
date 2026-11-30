@@ -1,0 +1,56 @@
+$ python3 benchmarks/run_benchmarks.py
+=== AI Privacy Proxy Live Demo Transcript ===
+[1] Client Original Prompt:
+    Hi, draft an escalation note to Prof. Bruce (yuzi.yi@cup.edu.cn) about Student ID: 2023030060. Server 10.66.66.4 logged a leaked token sk-proj-DemoKey9876543210ABCDEF and phone +86 138-0013-8000.
+[2] Sanitized Payload Sent to Upstream LLM:
+    Hi, draft an escalation note to [PERSON_1] ([EMAIL_1]) about Student ID: [STUDENT_ID_1]. Server [IPV4_1] logged a leaked token [API_KEY_1] and phone [PHONE_1].
+[3] De-Tokenized Response Returned to Client:
+    Acknowledged sanitized request. Summary of received prompt: Hi, draft an escalation note to Prof. Bruce (yuzi.yi@cup.edu.cn) about Student ID: 2023030060. Server 10.66.66.4 logged a leaked token sk-proj-DemoKey9876543210ABCDEF and phone +86 138-0013-8000.
+[4] Proxy Response Headers:
+    {
+    "X-Privacy-Proxy-Request-Id": "req_31131ceb3dbc",
+    "X-Privacy-Proxy-Session-Id": "demo-cupb-2026",
+    "X-Privacy-Proxy-Entities-Masked": "6",
+    "X-Privacy-Proxy-Entities-Restored": "6",
+    "X-Privacy-Proxy-Audit-Backend": "sqlite_fallback",
+    "X-Privacy-Proxy-Overhead-Ms": "0.326"
+}
+[5] Zero-PII Audit Record Logged (PocketBase / SQLite Schema):
+    {
+    "request_id": "req_31131ceb3dbc",
+    "session_id": "demo-cupb-2026",
+    "timestamp_utc": "2026-11-30T08:28:08.477591+00:00",
+    "upstream_model": "gpt-4o-mini",
+    "entities_detected": 6,
+    "entities_restored": 6,
+    "entity_type_counts": {
+        "API_KEY": 1,
+        "EMAIL": 1,
+        "IPV4": 1,
+        "PERSON": 1,
+        "PHONE": 1,
+        "STUDENT_ID": 1
+    },
+    "entity_hmac_digests": [
+        "1a22c2a997092567",
+        "7a06272f7f9afdf1",
+        "607c03d4e1e7dac7",
+        "c302c671660077ea",
+        "74ea4c1c321841ab",
+        "acdfa98eaa48044c"
+    ],
+    "sanitized_prompt_sha256": "e2b1a2252285e6077b9b6b06fd63807177ce50ed816d27a049c6d4286fd38dc8",
+    "latency_tokenize_ms": 0.145,
+    "latency_upstream_ms": 0.018,
+    "latency_detokenize_ms": 0.181,
+    "status": "ok",
+    "backend": "sqlite_fallback"
+}
+
+=== Detection & Latency Summary ===
+Corpus: 60 prompts (45 positive, 15 hard-negative) | TP=57, FP=0, FN=0
+Precision=1.0000 | Recall=1.0000 | F1=1.0000 | FNR=0.0000 | Hard-Neg FPR=0.0000
+Process RSS Memory: 24.95 MB (target worker-vps cgroup cap: 120.00 MB)
+Short (~50w)  p50=0.113 ms, p95=0.125 ms, p99=0.136 ms
+Medium (~250w) p50=0.377 ms, p95=0.56 ms, p99=0.574 ms
+Long (~1000w) p50=1.283 ms, p95=1.97 ms, p99=1.991 ms
