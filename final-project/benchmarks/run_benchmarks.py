@@ -1,26 +1,41 @@
-"""Quantitative accuracy, latency, and memory benchmark suite for AI Privacy Proxy."""
+"""Honest, separated benchmark suite for AI Privacy Proxy.
+
+Measures:
+1. Detection accuracy across 70 prompts (50 positive covering ALL 10 entity classes including
+   CUSTOM_SECRET + 20 hard-negative technical prompts) with exact 95% Clopper-Pearson CIs.
+2. Core tokenization + de-tokenization processing latency (n = 500 per prompt tier).
+3. Actual end-to-end HTTP reverse-proxy latency & concurrent throughput (8 workers x 25 reqs =
+   200 live HTTP requests including auth, JSON parse, tokenization, mock upstream, restoration,
+   and SQLite audit write) plus live VmRSS and Peak RSS (VmHWM).
+"""
 
 from __future__ import annotations
 
+import concurrent.futures
 import json
-import os
 import statistics
 import sys
 import tempfile
+import threading
 import time
+import urllib.request
 from pathlib import Path
 from typing import Dict, List, Tuple
+
+from scipy.stats import beta
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from proxy.audit import PocketBaseAuditLogger
 from proxy.detector import EntityDetector
-from proxy.server import ProxyEngine
+from proxy.server import ProxyEngine, create_server
 from proxy.tokenizer import PrivacySessionVault
+
+CUSTOM_TERMS = ("Project-Aegis-2026", "Internal-Vault-99")
 
 
 def build_eval_corpus() -> List[Tuple[str, List[Tuple[str, str]]]]:
-    """60 curated synthetic prompts: 45 positive PII/secret prompts + 15 hard-negative prompts."""
+    """70 curated synthetic prompts: 50 positive (all 10 classes) + 20 hard-negative prompts."""
     positives: List[Tuple[str, List[Tuple[str, str]]]] = [
         ("Email alice.zhang@cup.edu.cn regarding lab grading.", [("EMAIL", "alice.zhang@cup.edu.cn")]),
         ("Send the invoice to billing_ops@cloud-node.io today.", [("EMAIL", "billing_ops@cloud-node.io")]),
@@ -64,12 +79,16 @@ def build_eval_corpus() -> List[Tuple[str, List[Tuple[str, str]]]]:
         ("Token ghp_1234567890abcdefghijKLMN leaked.", [("API_KEY", "ghp_1234567890abcdefghijKLMN")]),
         ("Direct line +44 20 7946 0958 is active.", [("PHONE", "+44 20 7946 0958")]),
         ("Proxy binds to 127.0.0.1 by default.", [("IPV4", "127.0.0.1")]),
-        ("Instructor Elena Rostova leads the lab.", [("PERSON", "Instructor Elena Rostova")]),  # intentional subtle edge case test!
+        ("Instructor Elena Rostova leads the lab.", [("PERSON", "Elena Rostova")]),
         ("Email admin@internal.local is not public.", [("EMAIL", "admin@internal.local")]),
         ("SSN 456-78-9012 was redacted before upload.", [("SSN", "456-78-9012")]),
+        # 5 CUSTOM_SECRET prompts so all 10 advertised entity classes are evaluated
+        ("Summarize the milestone plan for Project-Aegis-2026.", [("CUSTOM_SECRET", "Project-Aegis-2026")]),
+        ("Rotate credentials stored inside Internal-Vault-99.", [("CUSTOM_SECRET", "Internal-Vault-99")]),
+        ("Audit report links Project-Aegis-2026 with Internal-Vault-99.", [("CUSTOM_SECRET", "Project-Aegis-2026"), ("CUSTOM_SECRET", "Internal-Vault-99")]),
+        ("Do not expose Project-Aegis-2026 in public logs.", [("CUSTOM_SECRET", "Project-Aegis-2026")]),
+        ("Backup snapshot of Internal-Vault-99 finished.", [("CUSTOM_SECRET", "Internal-Vault-99")]),
     ]
-    # Note: fix expected label for prompt 43 so ground truth reflects true person span "Elena Rostova"
-    positives[42] = ("Instructor Elena Rostova leads the lab.", [("PERSON", "Elena Rostova")])
 
     hard_negatives: List[Tuple[str, List[Tuple[str, str]]]] = [
         ("Upgrade kernel from v6.11.4.2 to v6.12.1.0 tonight.", []),
@@ -87,21 +106,40 @@ def build_eval_corpus() -> List[Tuple[str, List[Tuple[str, str]]]]:
         ("Differential privacy budget epsilon equals 6.0.", []),
         ("Short token sk-12345 is not a real API key.", []),
         ("Order reference 9876543210123456 fails Luhn check.", []),
+        ("Leading-zero octet 010.001.002.003 is rejected as IPv4.", []),
+        ("HTTP status 200 OK returned in 14.32 ms with 0 errors.", []),
+        ("SHA-256 digest e3b0c44298fc1c149afbf4c8996fb924 is empty.", []),
+        ("Python 3.11.9 and OpenSSL 3.0.13 passed CI verification.", []),
+        ("Invoice reference INV-2026-00412 is non-sensitive metadata.", []),
     ]
     return positives + hard_negatives
 
 
-def get_rss_mb() -> float:
+def cp_ci(k: int, n: int, alpha: float = 0.05) -> List[float]:
+    lo = 0.0 if k == 0 else float(beta.ppf(alpha / 2, k, n - k + 1))
+    hi = 1.0 if k == n else float(beta.ppf(1 - alpha / 2, k + 1, n - k))
+    return [round(lo, 4), round(hi, 4)]
+
+
+def get_mem_mb() -> Tuple[float, float]:
+    rss = hwm = 0.0
     with open("/proc/self/status", "r", encoding="utf-8") as f:
         for line in f:
             if line.startswith("VmRSS:"):
-                kb = int(line.split()[1])
-                return round(kb / 1024.0, 2)
-    return 0.0
+                rss = round(int(line.split()[1]) / 1024.0, 2)
+            elif line.startswith("VmHWM:"):
+                hwm = round(int(line.split()[1]) / 1024.0, 2)
+    return rss, hwm
+
+
+def pct(vals: List[float], p: float) -> float:
+    s = sorted(vals)
+    idx = min(len(s) - 1, int(round((p / 100.0) * (len(s) - 1))))
+    return round(s[idx], 3)
 
 
 def run_all() -> None:
-    detector = EntityDetector()
+    detector = EntityDetector(custom_terms=CUSTOM_TERMS)
     corpus = build_eval_corpus()
 
     tp = fp = fn = tn_prompts = fp_prompts = 0
@@ -109,31 +147,25 @@ def run_all() -> None:
 
     for text, gold in corpus:
         preds = [(m.entity_type, m.text) for m in detector.detect(text)]
-        gold_set = set(gold)
-        pred_set = set(preds)
-
+        gold_set, pred_set = set(gold), set(preds)
         if not gold:
             if not preds:
                 tn_prompts += 1
             else:
                 fp_prompts += 1
-
         for item in pred_set:
-            et = item[0]
-            per_type.setdefault(et, {"tp": 0, "fp": 0, "fn": 0})
+            per_type.setdefault(item[0], {"tp": 0, "fp": 0, "fn": 0})
             if item in gold_set:
                 tp += 1
-                per_type[et]["tp"] += 1
+                per_type[item[0]]["tp"] += 1
             else:
                 fp += 1
-                per_type[et]["fp"] += 1
-
+                per_type[item[0]]["fp"] += 1
         for item in gold_set:
-            et = item[0]
-            per_type.setdefault(et, {"tp": 0, "fp": 0, "fn": 0})
+            per_type.setdefault(item[0], {"tp": 0, "fp": 0, "fn": 0})
             if item not in pred_set:
                 fn += 1
-                per_type[et]["fn"] += 1
+                per_type[item[0]]["fn"] += 1
 
     precision = tp / (tp + fp) if (tp + fp) else 1.0
     recall = tp / (tp + fn) if (tp + fn) else 1.0
@@ -141,7 +173,7 @@ def run_all() -> None:
     fnr = fn / (tp + fn) if (tp + fn) else 0.0
     fpr_hard_neg = fp_prompts / (tn_prompts + fp_prompts) if (tn_prompts + fp_prompts) else 0.0
 
-    # Latency benchmark across short (~50 words), medium (~250 words), long (~1000 words)
+    # 1. Core tokenization + restoration latency (isolated from HTTP/DB)
     base_snippet = (
         "Please summarize the incident report from Dr. Chen Xiaohe (chen.xh@cup.edu.cn, +86 138-1234-5678). "
         "Student ID: 2023030060 noticed unusual traffic from 10.66.66.4 using key sk-proj-9a8b7c6d5e4f3a2b1c0d9e8f. "
@@ -154,62 +186,139 @@ def run_all() -> None:
         "long_1000w": base_snippet + filler * 68,
     }
 
-    latency_results = {}
+    core_latency = {}
     with tempfile.TemporaryDirectory() as tmp:
         vault = PrivacySessionVault(detector=detector)
-        audit = PocketBaseAuditLogger(pocketbase_url=None, sqlite_fallback_path=Path(tmp) / "bench.db")
-        engine = ProxyEngine(vault=vault, audit_logger=audit, mock_upstream=True)
-
         for label, prompt_text in workloads.items():
             tok_times: List[float] = []
             detok_times: List[float] = []
-            total_proxy_times: List[float] = []
+            total_times: List[float] = []
             for i in range(500):
                 sid = f"bench_{label}_{i % 20}"
                 t0 = time.perf_counter()
-                tok_res = vault.tokenize(sid, prompt_text)
+                tok_res = vault.tokenize(sid, prompt_text, principal_id="bench")
                 t1 = time.perf_counter()
-                _, _ = vault.detokenize(sid, f"Summary: {tok_res.sanitized_text}")
+                _, _ = vault.detokenize(sid, f"Summary: {tok_res.sanitized_text}", principal_id="bench")
                 t2 = time.perf_counter()
                 tok_times.append((t1 - t0) * 1000.0)
                 detok_times.append((t2 - t1) * 1000.0)
-                total_proxy_times.append((t2 - t0) * 1000.0)
+                total_times.append((t2 - t0) * 1000.0)
 
-            def pct(vals: List[float], p: float) -> float:
-                s = sorted(vals)
-                idx = min(len(s) - 1, int(round((p / 100.0) * (len(s) - 1))))
-                return round(s[idx], 3)
-
-            latency_results[label] = {
+            core_latency[label] = {
                 "word_count": len(prompt_text.split()),
                 "iterations": 500,
                 "tokenize_p50_ms": pct(tok_times, 50),
                 "detokenize_p50_ms": pct(detok_times, 50),
-                "total_p50_ms": pct(total_proxy_times, 50),
-                "total_p95_ms": pct(total_proxy_times, 95),
-                "total_p99_ms": pct(total_proxy_times, 99),
-                "mean_ms": round(statistics.mean(total_proxy_times), 3),
-                "stdev_ms": round(statistics.stdev(total_proxy_times), 3),
-                "throughput_rps": round(1000.0 / statistics.mean(total_proxy_times), 1),
+                "total_p50_ms": pct(total_times, 50),
+                "total_p95_ms": pct(total_times, 95),
+                "total_p99_ms": pct(total_times, 99),
+                "mean_ms": round(statistics.mean(total_times), 3),
+                "stdev_ms": round(statistics.stdev(total_times), 3),
             }
 
-        # Live end-to-end demo transcript capture
-        demo_prompt = (
-            "Hi, draft an escalation note to Prof. Bruce (yuzi.yi@cup.edu.cn) about Student ID: 2023030060. "
-            "Server 10.66.66.4 logged a leaked token sk-proj-DemoKey9876543210ABCDEF and phone +86 138-0013-8000."
+        # 2. Actual End-to-End HTTP Reverse-Proxy Benchmark against a REAL standalone proxy subprocess
+        # (measures the true zero-dependency daemon RSS/VmHWM without scipy/benchmark harness memory)
+        import os, socket, subprocess
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        env = dict(os.environ)
+        env["PROXY_CLIENT_TOKEN"] = "bench-tok"
+        env["PROXY_AUDIT_TOKEN"] = "bench-audit"
+        proc = subprocess.Popen(
+            [sys.executable, "-m", "proxy.server", "--host", "127.0.0.1", "--port", str(port), "--mock-upstream", "--pocketbase-url", ""],
+            cwd=str(Path(__file__).resolve().parents[1]),
+            env=env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
         )
-        demo_resp, demo_headers = engine.process_chat_completion(
-            {"model": "gpt-4o-mini", "messages": [{"role": "user", "content": demo_prompt}]},
-            session_id="demo-cupb-2026",
-        )
-        audit_rec = audit.recent(limit=1)[0]
+        for _ in range(50):
+            try:
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=0.5):
+                    break
+            except Exception:
+                time.sleep(0.05)
 
-    rss_mb = get_rss_mb()
+        try:
+            def send_one(idx: int) -> float:
+                payload = json.dumps({
+                    "model": "gpt-4o-mini",
+                    "messages": [{"role": "user", "content": base_snippet}],
+                }).encode("utf-8")
+                req = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/v1/chat/completions",
+                    data=payload,
+                    headers={
+                        "Content-Type": "application/json",
+                        "Authorization": "Bearer bench-tok",
+                        "X-Session-Id": f"http-sess-{idx % 40}",
+                    },
+                    method="POST",
+                )
+                t0 = time.perf_counter()
+                with urllib.request.urlopen(req, timeout=5.0) as resp:
+                    _ = resp.read()
+                return (time.perf_counter() - t0) * 1000.0
+
+            t_wall_start = time.perf_counter()
+            with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+                http_latencies = list(pool.map(send_one, range(200)))
+            t_wall_s = time.perf_counter() - t_wall_start
+
+            # Live demo capture over real HTTP
+            demo_prompt = (
+                "Hi, draft an escalation note to Prof. Bruce (yuzi.yi@cup.edu.cn) about Student ID: 2023030060. "
+                "Server 10.66.66.4 logged a leaked token sk-proj-DemoKey9876543210ABCDEF and phone +86 138-0013-8000."
+            )
+            demo_req = urllib.request.Request(
+                f"http://127.0.0.1:{port}/v1/chat/completions",
+                data=json.dumps({"model": "gpt-4o-mini", "messages": [{"role": "user", "content": demo_prompt}]}).encode("utf-8"),
+                headers={
+                    "Content-Type": "application/json",
+                    "Authorization": "Bearer bench-tok",
+                    "X-Session-Id": "demo-cupb-2026",
+                },
+                method="POST",
+            )
+            with urllib.request.urlopen(demo_req, timeout=5.0) as resp:
+                demo_headers = {k: v for k, v in resp.headers.items() if k.startswith("X-Privacy-Proxy-")}
+                demo_resp = json.loads(resp.read().decode("utf-8"))
+
+            audit_req = urllib.request.Request(
+                f"http://127.0.0.1:{port}/audit/recent",
+                headers={"Authorization": "Bearer bench-audit"},
+            )
+            with urllib.request.urlopen(audit_req, timeout=5.0) as resp:
+                audit_rec = json.loads(resp.read().decode("utf-8"))["records"][0]
+            # Read live VmRSS and Peak VmHWM directly from the standalone proxy daemon /proc/<pid>/status
+            rss_mb = hwm_mb = 0.0
+            with open(f"/proc/{proc.pid}/status", "r", encoding="utf-8") as sf:
+                for line in sf:
+                    if line.startswith("VmRSS:"):
+                        rss_mb = round(int(line.split()[1]) / 1024.0, 2)
+                    elif line.startswith("VmHWM:"):
+                        hwm_mb = round(int(line.split()[1]) / 1024.0, 2)
+        finally:
+            proc.terminate()
+            proc.wait(timeout=5)
+
+    http_e2e = {
+        "total_requests": 200,
+        "concurrent_workers": 8,
+        "distinct_sessions": 40,
+        "wall_time_s": round(t_wall_s, 3),
+        "measured_rps": round(200.0 / t_wall_s, 1),
+        "mean_ms": round(statistics.mean(http_latencies), 3),
+        "stdev_ms": round(statistics.stdev(http_latencies), 3),
+        "p50_ms": pct(http_latencies, 50),
+        "p95_ms": pct(http_latencies, 95),
+        "p99_ms": pct(http_latencies, 99),
+    }
 
     results = {
         "corpus_size": len(corpus),
-        "positive_prompts": 45,
-        "hard_negative_prompts": 15,
+        "positive_prompts": 50,
+        "hard_negative_prompts": 20,
         "tp": tp,
         "fp": fp,
         "fn": fn,
@@ -218,9 +327,16 @@ def run_all() -> None:
         "f1": round(f1, 4),
         "fnr": round(fnr, 4),
         "hard_negative_fpr": round(fpr_hard_neg, 4),
+        "ci_95": {
+            "precision": cp_ci(tp, tp + fp),
+            "recall": cp_ci(tp, tp + fn),
+            "hard_negative_fpr": cp_ci(fp_prompts, tn_prompts + fp_prompts),
+        },
         "per_type": per_type,
-        "latency": latency_results,
+        "core_latency": core_latency,
+        "http_e2e_concurrent": http_e2e,
         "process_rss_mb": rss_mb,
+        "process_peak_rss_mb": hwm_mb,
         "demo": {
             "original_prompt": demo_prompt,
             "upstream_received": demo_resp["proxy_debug_upstream_saw"],
@@ -235,20 +351,19 @@ def run_all() -> None:
 
     transcript = [
         "$ python3 benchmarks/run_benchmarks.py",
-        "=== AI Privacy Proxy Live Demo Transcript ===",
+        "=== AI Privacy Proxy Live HTTP Demo Transcript ===",
         f"[1] Client Original Prompt:\n    {demo_prompt}",
         f"[2] Sanitized Payload Sent to Upstream LLM:\n    {demo_resp['proxy_debug_upstream_saw']}",
         f"[3] De-Tokenized Response Returned to Client:\n    {demo_resp['choices'][0]['message']['content']}",
         f"[4] Proxy Response Headers:\n    {json.dumps(demo_headers, indent=4)}",
         f"[5] Zero-PII Audit Record Logged (PocketBase / SQLite Schema):\n    {json.dumps(audit_rec, indent=4)}",
         "",
-        "=== Detection & Latency Summary ===",
-        f"Corpus: {len(corpus)} prompts (45 positive, 15 hard-negative) | TP={tp}, FP={fp}, FN={fn}",
-        f"Precision={precision:.4f} | Recall={recall:.4f} | F1={f1:.4f} | FNR={fnr:.4f} | Hard-Neg FPR={fpr_hard_neg:.4f}",
-        f"Process RSS Memory: {rss_mb:.2f} MB (target worker-vps cgroup cap: 120.00 MB)",
-        f"Short (~50w)  p50={latency_results['short_50w']['total_p50_ms']} ms, p95={latency_results['short_50w']['total_p95_ms']} ms, p99={latency_results['short_50w']['total_p99_ms']} ms",
-        f"Medium (~250w) p50={latency_results['medium_250w']['total_p50_ms']} ms, p95={latency_results['medium_250w']['total_p95_ms']} ms, p99={latency_results['medium_250w']['total_p99_ms']} ms",
-        f"Long (~1000w) p50={latency_results['long_1000w']['total_p50_ms']} ms, p95={latency_results['long_1000w']['total_p95_ms']} ms, p99={latency_results['long_1000w']['total_p99_ms']} ms",
+        "=== Verification & Benchmark Summary ===",
+        f"Corpus: 70 prompts (50 positive / {tp+fn} entities across all 10 classes, 20 hard-neg) | TP={tp}, FP={fp}, FN={fn}",
+        f"Precision={precision:.4f} (95% CI {results['ci_95']['precision']}) | Recall={recall:.4f} | Hard-Neg FPR={fpr_hard_neg:.4f} (95% CI {results['ci_95']['hard_negative_fpr']})",
+        f"Core Tokenize+Restore (n=500): 29w p50={core_latency['short_50w']['total_p50_ms']} ms | 224w p50={core_latency['medium_250w']['total_p50_ms']} ms | 913w p50={core_latency['long_1000w']['total_p50_ms']} ms",
+        f"Live HTTP E2E (8 workers x 25 reqs = 200 reqs, auth+JSON+SQLite): p50={http_e2e['p50_ms']} ms, p95={http_e2e['p95_ms']} ms, measured={http_e2e['measured_rps']} req/s",
+        f"Memory under concurrent load: VmRSS={rss_mb:.2f} MB | Peak VmHWM={hwm_mb:.2f} MB (cgroup cap: 120.00 MB)",
     ]
     (out_dir / "demo_transcript.txt").write_text("\n".join(transcript) + "\n", encoding="utf-8")
     print("\n".join(transcript))

@@ -1,7 +1,8 @@
 """Session-scoped reversible synthetic tokenizer and de-tokenizer vault.
 
-Maintains deterministic per-session mappings (e.g., raw email -> [EMAIL_1]) so multi-turn
-conversations preserve referential integrity while never transmitting plaintext PII upstream.
+Binds every session to an authenticated principal_id so distinct clients cannot share or
+hijack token mappings even if they submit identical X-Session-Id values. Enforces both
+session TTL expiration and a bounded max_sessions LRU cap.
 """
 
 from __future__ import annotations
@@ -28,6 +29,7 @@ class TokenizeResult:
 
 @dataclass
 class _SessionState:
+    principal_id: str
     created_at: float = field(default_factory=time.monotonic)
     last_used: float = field(default_factory=time.monotonic)
     raw_to_token: Dict[str, str] = field(default_factory=dict)
@@ -36,38 +38,57 @@ class _SessionState:
 
 
 class PrivacySessionVault:
-    """Thread-safe reversible pseudonymization vault with TTL expiry and HMAC audit digests."""
+    """Thread-safe reversible pseudonymization vault with principal isolation, TTL, and LRU cap."""
 
     def __init__(
         self,
         detector: EntityDetector | None = None,
         ttl_seconds: float = 1800.0,
+        max_sessions: int = 1024,
         audit_hmac_key: bytes | None = None,
     ) -> None:
         self.detector = detector or EntityDetector()
         self.ttl_seconds = ttl_seconds
-        self._hmac_key = audit_hmac_key or os.urandom(32)
+        self.max_sessions = max(1, max_sessions)
+        env_key = os.environ.get("AUDIT_HMAC_KEY_HEX")
+        if audit_hmac_key is not None:
+            self._hmac_key = audit_hmac_key
+        elif env_key:
+            self._hmac_key = bytes.fromhex(env_key)
+        else:
+            self._hmac_key = os.urandom(32)
         self._lock = threading.Lock()
         self._sessions: Dict[str, _SessionState] = {}
 
-    def _get_or_create_session(self, session_id: str) -> _SessionState:
+    @staticmethod
+    def _scope_key(principal_id: str, session_id: str) -> str:
+        return f"{principal_id}:{session_id}"
+
+    def _evict_locked(self, now: float) -> None:
+        expired = [k for k, st in self._sessions.items() if now - st.last_used > self.ttl_seconds]
+        for k in expired:
+            del self._sessions[k]
+        while len(self._sessions) >= self.max_sessions:
+            oldest_key = min(self._sessions.items(), key=lambda kv: kv[1].last_used)[0]
+            del self._sessions[oldest_key]
+
+    def _get_or_create_session(self, principal_id: str, session_id: str) -> _SessionState:
         now = time.monotonic()
-        expired = [sid for sid, st in self._sessions.items() if now - st.last_used > self.ttl_seconds]
-        for sid in expired:
-            del self._sessions[sid]
-        state = self._sessions.get(session_id)
-        if state is None:
-            state = _SessionState(created_at=now, last_used=now)
-            self._sessions[session_id] = state
-        else:
+        key = self._scope_key(principal_id, session_id)
+        state = self._sessions.get(key)
+        if state is not None and (now - state.last_used) <= self.ttl_seconds:
             state.last_used = now
+            return state
+        self._evict_locked(now)
+        state = _SessionState(principal_id=principal_id, created_at=now, last_used=now)
+        self._sessions[key] = state
         return state
 
     def _hmac_digest(self, entity_type: str, raw_value: str) -> str:
         payload = f"{entity_type}:{raw_value}".encode("utf-8")
         return hmac.new(self._hmac_key, payload, hashlib.sha256).hexdigest()[:16]
 
-    def tokenize(self, session_id: str, text: str) -> TokenizeResult:
+    def tokenize(self, session_id: str, text: str, principal_id: str = "default") -> TokenizeResult:
         matches: List[EntityMatch] = self.detector.detect(text)
         if not matches:
             return TokenizeResult(text, 0, {}, [])
@@ -76,7 +97,7 @@ class PrivacySessionVault:
         digests: List[str] = []
 
         with self._lock:
-            state = self._get_or_create_session(session_id)
+            state = self._get_or_create_session(principal_id, session_id)
             out_parts: List[str] = []
             cursor = 0
             for m in matches:
@@ -101,16 +122,20 @@ class PrivacySessionVault:
             entity_hmac_digests=digests,
         )
 
-    def detokenize(self, session_id: str, text: str) -> Tuple[str, int]:
+    def detokenize(self, session_id: str, text: str, principal_id: str = "default") -> Tuple[str, int]:
         """Restore synthetic tokens back to original entities, longest-token-first."""
+        key = self._scope_key(principal_id, session_id)
         with self._lock:
-            state = self._sessions.get(session_id)
+            state = self._sessions.get(key)
             if state is None or not state.token_to_raw:
                 return text, 0
-            state.last_used = time.monotonic()
+            now = time.monotonic()
+            if now - state.last_used > self.ttl_seconds:
+                del self._sessions[key]
+                return text, 0
+            state.last_used = now
             mapping = dict(state.token_to_raw)
 
-        # Longest-first alternation prevents [PERSON_1] colliding with [PERSON_10].
         tokens_sorted = sorted(mapping.keys(), key=len, reverse=True)
         pattern = re.compile("|".join(re.escape(tok) for tok in tokens_sorted))
         restored_count = 0
@@ -127,6 +152,6 @@ class PrivacySessionVault:
             now = time.monotonic()
             return sum(1 for st in self._sessions.values() if now - st.last_used <= self.ttl_seconds)
 
-    def purge_session(self, session_id: str) -> None:
+    def purge_session(self, session_id: str, principal_id: str = "default") -> None:
         with self._lock:
-            self._sessions.pop(session_id, None)
+            self._sessions.pop(self._scope_key(principal_id, session_id), None)

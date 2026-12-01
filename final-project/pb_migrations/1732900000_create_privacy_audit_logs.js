@@ -1,4 +1,4 @@
-/// PocketBase migration for AI Privacy Proxy zero-PII audit logs.
+/// PocketBase migration for AI Privacy Proxy zero-PII audit logs (matches SQLite fallback schema).
 migrate((app) => {
   const collection = new Collection({
     name: "privacy_audit_logs",
@@ -6,6 +6,7 @@ migrate((app) => {
     fields: [
       { name: "request_id", type: "text", required: true },
       { name: "session_id", type: "text", required: true },
+      { name: "principal_id", type: "text", required: true },
       { name: "timestamp_utc", type: "text", required: true },
       { name: "upstream_model", type: "text", required: true },
       { name: "entities_detected", type: "number", required: true },
@@ -16,7 +17,8 @@ migrate((app) => {
       { name: "latency_tokenize_ms", type: "number", required: true },
       { name: "latency_upstream_ms", type: "number", required: true },
       { name: "latency_detokenize_ms", type: "number", required: true },
-      { name: "status", type: "text", required: true }
+      { name: "status", type: "text", required: true },
+      { name: "backend", type: "text", required: true }
     ]
   });
   return app.save(collection);

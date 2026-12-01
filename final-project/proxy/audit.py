@@ -1,7 +1,7 @@
 """Structured audit logger targeting PocketBase REST API with local SQLite fallback.
 
 Stores metadata, entity type counts, latency timings, and keyed HMAC digests only.
-Plaintext PII is strictly excluded from audit records.
+Detected plaintext entities are excluded from audit records.
 """
 
 from __future__ import annotations
@@ -21,6 +21,7 @@ from typing import Dict, List, Optional
 class AuditRecord:
     request_id: str
     session_id: str
+    principal_id: str
     timestamp_utc: str
     upstream_model: str
     entities_detected: int
@@ -32,6 +33,7 @@ class AuditRecord:
     latency_upstream_ms: float
     latency_detokenize_ms: float
     status: str
+    backend: str = "pocketbase"
 
 
 class PocketBaseAuditLogger:
@@ -61,6 +63,7 @@ class PocketBaseAuditLogger:
                 CREATE TABLE IF NOT EXISTS privacy_audit_logs (
                     request_id TEXT PRIMARY KEY,
                     session_id TEXT NOT NULL,
+                    principal_id TEXT NOT NULL,
                     timestamp_utc TEXT NOT NULL,
                     upstream_model TEXT NOT NULL,
                     entities_detected INTEGER NOT NULL,
@@ -83,7 +86,9 @@ class PocketBaseAuditLogger:
         backend = "sqlite_fallback"
         if self.pocketbase_url:
             endpoint = f"{self.pocketbase_url}/api/collections/{self.collection}/records"
-            body = json.dumps(asdict(record)).encode("utf-8")
+            payload = asdict(record)
+            payload["backend"] = "pocketbase"
+            body = json.dumps(payload).encode("utf-8")
             headers = {"Content-Type": "application/json"}
             if self.auth_token:
                 headers["Authorization"] = f"Bearer {self.auth_token}"
@@ -99,12 +104,13 @@ class PocketBaseAuditLogger:
             conn.execute(
                 """
                 INSERT OR REPLACE INTO privacy_audit_logs VALUES (
-                    ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+                    ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
                 )
                 """,
                 (
                     record.request_id,
                     record.session_id,
+                    record.principal_id,
                     record.timestamp_utc,
                     record.upstream_model,
                     record.entities_detected,

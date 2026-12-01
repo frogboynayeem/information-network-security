@@ -1,8 +1,8 @@
 {
-  "corpus_size": 60,
-  "positive_prompts": 45,
-  "hard_negative_prompts": 15,
-  "tp": 57,
+  "corpus_size": 70,
+  "positive_prompts": 50,
+  "hard_negative_prompts": 20,
+  "tp": 63,
   "fp": 0,
   "fn": 0,
   "precision": 1.0,
@@ -10,6 +10,20 @@
   "f1": 1.0,
   "fnr": 0.0,
   "hard_negative_fpr": 0.0,
+  "ci_95": {
+    "precision": [
+      0.9431,
+      1.0
+    ],
+    "recall": [
+      0.9431,
+      1.0
+    ],
+    "hard_negative_fpr": [
+      0.0,
+      0.1684
+    ]
+  },
   "per_type": {
     "EMAIL": {
       "tp": 10,
@@ -55,63 +69,80 @@
       "tp": 2,
       "fp": 0,
       "fn": 0
+    },
+    "CUSTOM_SECRET": {
+      "tp": 6,
+      "fp": 0,
+      "fn": 0
     }
   },
-  "latency": {
+  "core_latency": {
     "short_50w": {
       "word_count": 29,
       "iterations": 500,
-      "tokenize_p50_ms": 0.102,
+      "tokenize_p50_ms": 0.107,
       "detokenize_p50_ms": 0.011,
-      "total_p50_ms": 0.113,
-      "total_p95_ms": 0.125,
-      "total_p99_ms": 0.136,
-      "mean_ms": 0.114,
-      "stdev_ms": 0.012,
-      "throughput_rps": 8760.3
+      "total_p50_ms": 0.118,
+      "total_p95_ms": 0.15,
+      "total_p99_ms": 0.189,
+      "mean_ms": 0.124,
+      "stdev_ms": 0.021
     },
     "medium_250w": {
       "word_count": 224,
       "iterations": 500,
-      "tokenize_p50_ms": 0.365,
+      "tokenize_p50_ms": 0.373,
       "detokenize_p50_ms": 0.013,
-      "total_p50_ms": 0.377,
-      "total_p95_ms": 0.56,
-      "total_p99_ms": 0.574,
-      "mean_ms": 0.39,
-      "stdev_ms": 0.051,
-      "throughput_rps": 2564.6
+      "total_p50_ms": 0.386,
+      "total_p95_ms": 0.431,
+      "total_p99_ms": 0.616,
+      "mean_ms": 0.392,
+      "stdev_ms": 0.037
     },
     "long_1000w": {
       "word_count": 913,
       "iterations": 500,
-      "tokenize_p50_ms": 1.268,
+      "tokenize_p50_ms": 1.283,
       "detokenize_p50_ms": 0.015,
-      "total_p50_ms": 1.283,
-      "total_p95_ms": 1.97,
-      "total_p99_ms": 1.991,
-      "mean_ms": 1.358,
-      "stdev_ms": 0.234,
-      "throughput_rps": 736.4
+      "total_p50_ms": 1.298,
+      "total_p95_ms": 1.374,
+      "total_p99_ms": 2.045,
+      "mean_ms": 1.318,
+      "stdev_ms": 0.122
     }
   },
-  "process_rss_mb": 24.95,
+  "http_e2e_concurrent": {
+    "total_requests": 200,
+    "concurrent_workers": 8,
+    "distinct_sessions": 40,
+    "wall_time_s": 1.057,
+    "measured_rps": 189.3,
+    "mean_ms": 41.334,
+    "stdev_ms": 5.217,
+    "p50_ms": 41.273,
+    "p95_ms": 48.572,
+    "p99_ms": 51.416
+  },
+  "process_rss_mb": 32.56,
+  "process_peak_rss_mb": 32.56,
   "demo": {
     "original_prompt": "Hi, draft an escalation note to Prof. Bruce (yuzi.yi@cup.edu.cn) about Student ID: 2023030060. Server 10.66.66.4 logged a leaked token sk-proj-DemoKey9876543210ABCDEF and phone +86 138-0013-8000.",
     "upstream_received": "Hi, draft an escalation note to [PERSON_1] ([EMAIL_1]) about Student ID: [STUDENT_ID_1]. Server [IPV4_1] logged a leaked token [API_KEY_1] and phone [PHONE_1].",
     "client_restored": "Acknowledged sanitized request. Summary of received prompt: Hi, draft an escalation note to Prof. Bruce (yuzi.yi@cup.edu.cn) about Student ID: 2023030060. Server 10.66.66.4 logged a leaked token sk-proj-DemoKey9876543210ABCDEF and phone +86 138-0013-8000.",
     "response_headers": {
-      "X-Privacy-Proxy-Request-Id": "req_31131ceb3dbc",
+      "X-Privacy-Proxy-Request-Id": "req_9499d39a191e",
       "X-Privacy-Proxy-Session-Id": "demo-cupb-2026",
+      "X-Privacy-Proxy-Principal": "default-client",
       "X-Privacy-Proxy-Entities-Masked": "6",
       "X-Privacy-Proxy-Entities-Restored": "6",
       "X-Privacy-Proxy-Audit-Backend": "sqlite_fallback",
-      "X-Privacy-Proxy-Overhead-Ms": "0.326"
+      "X-Privacy-Proxy-Tokenize-Ms": "0.314"
     },
     "audit_record": {
-      "request_id": "req_31131ceb3dbc",
+      "request_id": "req_9499d39a191e",
       "session_id": "demo-cupb-2026",
-      "timestamp_utc": "2026-11-30T08:28:08.477591+00:00",
+      "principal_id": "default-client",
+      "timestamp_utc": "2026-12-01T13:22:24.610605+00:00",
       "upstream_model": "gpt-4o-mini",
       "entities_detected": 6,
       "entities_restored": 6,
@@ -124,33 +155,19 @@
         "STUDENT_ID": 1
       },
       "entity_hmac_digests": [
-        "1a22c2a997092567",
-        "7a06272f7f9afdf1",
-        "607c03d4e1e7dac7",
-        "c302c671660077ea",
-        "74ea4c1c321841ab",
-        "acdfa98eaa48044c"
+        "f24fa199d7233cac",
+        "0311b0cde9b90d81",
+        "43237012e6ad72e9",
+        "5cbea9661f8bb37c",
+        "456bb842a71d2ad8",
+        "cdb2ba2d6331308f"
       ],
       "sanitized_prompt_sha256": "e2b1a2252285e6077b9b6b06fd63807177ce50ed816d27a049c6d4286fd38dc8",
-      "latency_tokenize_ms": 0.145,
-      "latency_upstream_ms": 0.018,
-      "latency_detokenize_ms": 0.181,
+      "latency_tokenize_ms": 0.157,
+      "latency_upstream_ms": 0.012,
+      "latency_detokenize_ms": 0.157,
       "status": "ok",
       "backend": "sqlite_fallback"
     }
-  },
-  "ci_95": {
-    "precision": [
-      0.9373,
-      1.0
-    ],
-    "recall": [
-      0.9373,
-      1.0
-    ],
-    "hard_negative_fpr": [
-      0.0,
-      0.218
-    ]
   }
 }
