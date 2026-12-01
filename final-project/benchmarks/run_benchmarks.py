@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import concurrent.futures
 import json
+import re
 import statistics
 import sys
 import tempfile
@@ -315,6 +316,31 @@ def run_all() -> None:
         "p99_ms": pct(http_latencies, 99),
     }
 
+
+    # 3. Ablation Study: Raw Regex (no Luhn/ISO7064/IPv4/prefix validation) vs. Full Validated Detector on 20 hard-negatives
+    raw_cc = re.compile(r"\b\d(?:[ -]?\d){12,18}\b")
+    raw_ip = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
+    raw_cn = re.compile(r"\b[1-9]\d{5}(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[\dXx]\b")
+    raw_ssn = re.compile(r"\b\d{3}-\d{2}-\d{4}\b")
+    raw_fp_prompts = 0
+    raw_fp_entities = 0
+    for text, gold in corpus:
+        if gold:
+            continue
+        hits = len(raw_cc.findall(text)) + len(raw_ip.findall(text)) + len(raw_cn.findall(text)) + len(raw_ssn.findall(text))
+        if hits > 0:
+            raw_fp_prompts += 1
+            raw_fp_entities += hits
+    ablation = {
+        "hard_negative_prompts": 20,
+        "unvalidated_regex_fp_prompts": raw_fp_prompts,
+        "unvalidated_regex_fp_entities": raw_fp_entities,
+        "unvalidated_regex_fpr": round(raw_fp_prompts / 20.0, 4),
+        "validated_detector_fp_prompts": fp_prompts,
+        "validated_detector_fp_entities": fp,
+        "validated_detector_fpr": round(fpr_hard_neg, 4),
+    }
+
     results = {
         "corpus_size": len(corpus),
         "positive_prompts": 50,
@@ -335,6 +361,8 @@ def run_all() -> None:
         "per_type": per_type,
         "core_latency": core_latency,
         "http_e2e_concurrent": http_e2e,
+        "http_latencies_ms": [round(x, 3) for x in http_latencies],
+        "ablation_checksums": ablation,
         "process_rss_mb": rss_mb,
         "process_peak_rss_mb": hwm_mb,
         "demo": {

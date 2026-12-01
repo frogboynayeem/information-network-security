@@ -8,20 +8,20 @@ $ python3 benchmarks/run_benchmarks.py
     Acknowledged sanitized request. Summary of received prompt: Hi, draft an escalation note to Prof. Bruce (yuzi.yi@cup.edu.cn) about Student ID: 2023030060. Server 10.66.66.4 logged a leaked token sk-proj-DemoKey9876543210ABCDEF and phone +86 138-0013-8000.
 [4] Proxy Response Headers:
     {
-    "X-Privacy-Proxy-Request-Id": "req_9499d39a191e",
+    "X-Privacy-Proxy-Request-Id": "req_045259bcf223",
     "X-Privacy-Proxy-Session-Id": "demo-cupb-2026",
     "X-Privacy-Proxy-Principal": "default-client",
     "X-Privacy-Proxy-Entities-Masked": "6",
     "X-Privacy-Proxy-Entities-Restored": "6",
     "X-Privacy-Proxy-Audit-Backend": "sqlite_fallback",
-    "X-Privacy-Proxy-Tokenize-Ms": "0.314"
+    "X-Privacy-Proxy-Tokenize-Ms": "0.329"
 }
 [5] Zero-PII Audit Record Logged (PocketBase / SQLite Schema):
     {
-    "request_id": "req_9499d39a191e",
+    "request_id": "req_045259bcf223",
     "session_id": "demo-cupb-2026",
     "principal_id": "default-client",
-    "timestamp_utc": "2026-12-01T13:22:24.610605+00:00",
+    "timestamp_utc": "2026-12-01T13:34:15.558984+00:00",
     "upstream_model": "gpt-4o-mini",
     "entities_detected": 6,
     "entities_restored": 6,
@@ -34,17 +34,17 @@ $ python3 benchmarks/run_benchmarks.py
         "STUDENT_ID": 1
     },
     "entity_hmac_digests": [
-        "f24fa199d7233cac",
-        "0311b0cde9b90d81",
-        "43237012e6ad72e9",
-        "5cbea9661f8bb37c",
-        "456bb842a71d2ad8",
-        "cdb2ba2d6331308f"
+        "d26928dd728274f2",
+        "bef32a6e3c5bae0d",
+        "ef15d56ddcbab523",
+        "e9e16afbea5dd4af",
+        "cf66080a5c1f4702",
+        "61c072e39953bba1"
     ],
     "sanitized_prompt_sha256": "e2b1a2252285e6077b9b6b06fd63807177ce50ed816d27a049c6d4286fd38dc8",
-    "latency_tokenize_ms": 0.157,
-    "latency_upstream_ms": 0.012,
-    "latency_detokenize_ms": 0.157,
+    "latency_tokenize_ms": 0.17,
+    "latency_upstream_ms": 0.015,
+    "latency_detokenize_ms": 0.158,
     "status": "ok",
     "backend": "sqlite_fallback"
 }
@@ -52,6 +52,6 @@ $ python3 benchmarks/run_benchmarks.py
 === Verification & Benchmark Summary ===
 Corpus: 70 prompts (50 positive / 63 entities across all 10 classes, 20 hard-neg) | TP=63, FP=0, FN=0
 Precision=1.0000 (95% CI [0.9431, 1.0]) | Recall=1.0000 | Hard-Neg FPR=0.0000 (95% CI [0.0, 0.1684])
-Core Tokenize+Restore (n=500): 29w p50=0.118 ms | 224w p50=0.386 ms | 913w p50=1.298 ms
-Live HTTP E2E (8 workers x 25 reqs = 200 reqs, auth+JSON+SQLite): p50=41.273 ms, p95=48.572 ms, measured=189.3 req/s
-Memory under concurrent load: VmRSS=32.56 MB | Peak VmHWM=32.56 MB (cgroup cap: 120.00 MB)
+Core Tokenize+Restore (n=500): 29w p50=0.119 ms | 224w p50=0.388 ms | 913w p50=1.294 ms
+Live HTTP E2E (8 workers x 25 reqs = 200 reqs, auth+JSON+SQLite): p50=41.851 ms, p95=47.068 ms, measured=188.8 req/s
+Memory under concurrent load: VmRSS=32.36 MB | Peak VmHWM=32.36 MB (cgroup cap: 120.00 MB)
